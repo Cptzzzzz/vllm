@@ -112,6 +112,7 @@ from vllm.sequence import IntermediateTensors
 from vllm.tasks import GenerationTask, PoolingTask, SupportedTask
 from vllm.tracing import instrument
 from vllm.utils import length_from_prompt_token_ids_or_embeds
+from vllm.utils.flow_trace import flow_trace, flow_trace_enabled
 from vllm.utils.math_utils import cdiv, round_up
 from vllm.utils.mem_utils import DeviceMemoryProfiler, format_gib
 from vllm.utils.nvtx_pytorch_hooks import PytHooks
@@ -4131,6 +4132,16 @@ class GPUModelRunner(
             get_kv_transfer_group().handle_preemptions(kv_connector_metadata)
 
         num_scheduled_tokens = scheduler_output.total_num_scheduled_tokens
+        if flow_trace_enabled() and not all(
+            req_id.startswith("_dummy_req_")
+            for req_id in scheduler_output.num_scheduled_tokens
+        ):
+            flow_trace(
+                13,
+                "Model runner forward requests=%d tokens=%d runner=v1",
+                len(scheduler_output.num_scheduled_tokens),
+                num_scheduled_tokens,
+            )
         with (
             record_function_or_nullcontext("gpu_model_runner: preprocess"),
             self.synchronize_input_prep(),
@@ -4516,6 +4527,15 @@ class GPUModelRunner(
             )
 
         with record_function_or_nullcontext("gpu_model_runner: sample"):
+            if flow_trace_enabled() and not all(
+                req_id.startswith("_dummy_req_")
+                for req_id in scheduler_output.num_scheduled_tokens
+            ):
+                flow_trace(
+                    14,
+                    "Sampler selecting tokens requests=%d runner=v1",
+                    len(scheduler_output.num_scheduled_tokens),
+                )
             sampler_output = self._sample(logits, spec_decode_metadata)
 
         self._update_states_after_model_execute(
@@ -5334,6 +5354,12 @@ class GPUModelRunner(
             "Model loading took %s GiB memory and %.6f seconds",
             format_gib(self.model_memory_usage),
             time_after_load - time_before_load,
+        )
+        flow_trace(
+            5,
+            "Model loaded model=%s memory_gib=%s runner=v1",
+            self.model_config.model,
+            format_gib(self.model_memory_usage),
         )
         if not load_dummy_weights:
             prepare_communication_buffer_for_model(self.model)

@@ -62,6 +62,7 @@ from vllm.profiler.wrapper import CudaProfilerWrapper, TorchProfilerWrapper
 from vllm.sequence import IntermediateTensors
 from vllm.tasks import SupportedTask
 from vllm.tracing import instrument
+from vllm.utils.flow_trace import flow_trace, flow_trace_enabled
 from vllm.utils.gc_utils import freeze_gc_heap, maybe_attach_gc_debug_callback
 from vllm.utils.gpu_sync_debug import enable_gpu_sync_check, with_gpu_sync_check
 from vllm.utils.mem_constants import GiB_bytes
@@ -128,6 +129,9 @@ class AsyncIntermediateTensors(IntermediateTensors):
 
 
 class Worker(WorkerBase):
+    # Problem: model execution needs one owner for CUDA, NCCL, and device memory.
+    # Core idea: isolate all accelerator state inside a rank-local worker.
+    # Method: initialize the device once, then delegate batches to a model runner.
     def __init__(
         self,
         vllm_config: VllmConfig,
@@ -414,6 +418,14 @@ class Worker(WorkerBase):
             )
 
             self.model_runner = GPUModelRunnerV1(self.vllm_config, self.device)
+
+        flow_trace(
+            4,
+            "GPU worker initialized rank=%d device=%s runner=%s",
+            self.rank,
+            self.device,
+            "v2" if self.use_v2_model_runner else "v1",
+        )
 
         if self.rank == 0:
             # If usage stat is enabled, collect relevant info.
@@ -1009,6 +1021,18 @@ class Worker(WorkerBase):
         intermediate_tensors = None
         forward_pass = scheduler_output.total_num_scheduled_tokens > 0
         num_scheduled_tokens = scheduler_output.total_num_scheduled_tokens
+        if flow_trace_enabled():
+            is_internal_batch = all(
+                req_id.startswith(("_dummy_req_", "_warmup_", "_v2_mixed_warmup"))
+                for req_id in scheduler_output.num_scheduled_tokens
+            )
+            if not is_internal_batch:
+                flow_trace(
+                    12,
+                    "GPU worker execute requests=%d tokens=%d",
+                    len(scheduler_output.num_scheduled_tokens),
+                    num_scheduled_tokens,
+                )
         all_gather_tensors = {}
         compilation_config = self.vllm_config.compilation_config
         parallel_config = self.vllm_config.parallel_config

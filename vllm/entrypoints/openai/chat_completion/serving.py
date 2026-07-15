@@ -65,6 +65,7 @@ from vllm.renderers.online_renderer import OnlineRenderer
 from vllm.sampling_params import BeamSearchParams, SamplingParams
 from vllm.tokenizers import TokenizerLike
 from vllm.utils.collection_utils import as_list
+from vllm.utils.flow_trace import flow_trace
 from vllm.utils.mistral import is_mistral_tool_parser
 
 logger = init_logger(__name__)
@@ -319,6 +320,17 @@ class OpenAIServingChat(GenerateBaseServing):
                     max_tokens,
                     self.default_sampling_params,
                 )
+
+            # Problem: chat messages are not directly executable model inputs.
+            # Core idea: render and tokenize once before crossing into AsyncLLM.
+            # Method: retain only token counts in the trace, never prompt content.
+            flow_trace(
+                8,
+                "Chat rendered request_id=%s prompt_tokens=%d max_tokens=%d",
+                sub_request_id,
+                len(prompt_token_ids or ()),
+                max_tokens,
+            )
 
             self._log_inputs(
                 sub_request_id,

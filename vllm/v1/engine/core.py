@@ -36,6 +36,7 @@ from vllm.tasks import POOLING_TASKS, SupportedTask
 from vllm.tracing import instrument, maybe_init_worker_tracer
 from vllm.transformers_utils.config import maybe_register_config_serialize_by_value
 from vllm.utils import numa_utils
+from vllm.utils.flow_trace import flow_trace
 from vllm.utils.gc_utils import (
     freeze_gc_heap,
     maybe_attach_gc_debug_callback,
@@ -97,6 +98,10 @@ _R = TypeVar("_R")  # Return type for collective_rpc
 class EngineCore:
     """Inner loop of vLLM's Engine."""
 
+    # Problem: API concurrency must be decoupled from serialized GPU iterations.
+    # Core idea: EngineCore exclusively owns scheduling and executor coordination.
+    # Method: accept requests over the client boundary and run schedule/execute/update.
+
     def __init__(
         self,
         vllm_config: VllmConfig,
@@ -109,6 +114,7 @@ class EngineCore:
         from vllm.plugins import load_general_plugins
 
         load_general_plugins()
+        flow_trace(3, "EngineCore initializing executor=%s", executor_class.__name__)
 
         self.vllm_config = vllm_config
         if not vllm_config.parallel_config.data_parallel_rank_local:
@@ -467,6 +473,12 @@ class EngineCore:
                 "Disabling ECTransfer for this request."
             )
 
+        flow_trace(
+            10,
+            "EngineCore accepted request_id=%s prompt_tokens=%d",
+            request.request_id,
+            request.num_prompt_tokens,
+        )
         self.scheduler.add_request(request)
         if request.abort_immediately:
             # Immediately abort so the connector's request_finished hook runs

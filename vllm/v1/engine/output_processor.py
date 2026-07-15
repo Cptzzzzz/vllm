@@ -27,6 +27,7 @@ from vllm.tracing import (
     instrument_manual,
 )
 from vllm.utils import length_from_prompt_token_ids_or_embeds
+from vllm.utils.flow_trace import flow_trace
 from vllm.v1.engine import EngineCoreOutput, EngineCoreRequest, FinishReason
 from vllm.v1.engine.detokenizer import IncrementalDetokenizer
 from vllm.v1.engine.logprobs import LogprobsProcessor
@@ -50,6 +51,10 @@ class RequestOutputCollector:
     When streaming deltas, RequestOutputs are merged if the
     producer gets ahead of the consumer.
     """
+
+    # Problem: EngineCore emits batched tokens while callers await per request.
+    # Core idea: split, detokenize, and queue deltas in the API process.
+    # Method: one collector per request merges producer bursts safely.
 
     def __init__(self, output_kind: RequestOutputKind, request_id: str):
         self.aggregate = output_kind == RequestOutputKind.DELTA
@@ -609,6 +614,11 @@ class OutputProcessor:
         within the loop below.
         """
 
+        flow_trace(
+            16,
+            "Output processor received batch outputs=%d",
+            len(engine_core_outputs),
+        )
         request_outputs: list[RequestOutput | PoolingRequestOutput] = []
         reqs_to_abort: list[str] = []
         for engine_core_output in engine_core_outputs:

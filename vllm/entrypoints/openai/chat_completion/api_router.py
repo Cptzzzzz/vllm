@@ -22,6 +22,7 @@ from vllm.entrypoints.serve.utils.api_utils import (
 )
 from vllm.entrypoints.serve.utils.orca_metrics import metrics_header
 from vllm.logger import init_logger
+from vllm.utils.flow_trace import flow_trace
 
 logger = init_logger(__name__)
 
@@ -51,6 +52,15 @@ def batch_chat(request: Request) -> OpenAIServingChatBatch | None:
 @with_cancellation
 @load_aware_call
 async def create_chat_completion(request: ChatCompletionRequest, raw_request: Request):
+    # Problem: transport details should not leak into the inference engine.
+    # Core idea: this route owns HTTP validation and response adaptation only.
+    # Method: delegate model semantics to OpenAIServingChat and wrap its result.
+    flow_trace(
+        7,
+        "HTTP chat request received model=%s stream=%s",
+        request.model,
+        request.stream,
+    )
     metrics_header_format = raw_request.headers.get(
         ENDPOINT_LOAD_METRICS_FORMAT_HEADER_LABEL, ""
     )
@@ -66,11 +76,13 @@ async def create_chat_completion(request: ChatCompletionRequest, raw_request: Re
         )
 
     elif isinstance(generator, ChatCompletionResponse):
+        flow_trace(17, "HTTP chat response completed stream=false")
         return JSONResponse(
             content=generator.model_dump(),
             headers=metrics_header(metrics_header_format),
         )
 
+    flow_trace(17, "HTTP chat response stream opened")
     return StreamingResponse(content=generator, media_type="text/event-stream")
 
 

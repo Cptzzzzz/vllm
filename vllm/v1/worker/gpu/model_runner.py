@@ -45,6 +45,7 @@ from vllm.model_executor.model_loader import get_model_loader
 from vllm.multimodal import MULTIMODAL_REGISTRY
 from vllm.sequence import IntermediateTensors
 from vllm.tasks import SupportedTask
+from vllm.utils.flow_trace import flow_trace, flow_trace_enabled
 from vllm.utils.math_utils import cdiv
 from vllm.utils.mem_utils import DeviceMemoryProfiler, format_gib
 from vllm.utils.torch_utils import PIN_MEMORY, STR_DTYPE_TO_TORCH_DTYPE
@@ -303,6 +304,12 @@ class GPUModelRunner(LoRAModelRunnerMixin):
             "Model loading took %s GiB and %.6f seconds",
             format_gib(m.consumed_memory),
             time_after_load - time_before_load,
+        )
+        flow_trace(
+            5,
+            "Model loaded model=%s memory_gib=%s runner=v2",
+            self.model_config.model,
+            format_gib(m.consumed_memory),
         )
 
         if not load_dummy_weights:
@@ -1154,6 +1161,18 @@ class GPUModelRunner(LoRAModelRunnerMixin):
         # Get batch descriptor and sync across DP ranks.
         num_reqs = len(scheduler_output.num_scheduled_tokens)
         num_toks = scheduler_output.total_num_scheduled_tokens
+        if flow_trace_enabled():
+            is_internal_batch = all(
+                req_id.startswith(("_dummy_req_", "_warmup_", "_v2_mixed_warmup"))
+                for req_id in scheduler_output.num_scheduled_tokens
+            )
+            if not dummy_run and not is_internal_batch:
+                flow_trace(
+                    13,
+                    "Model runner forward requests=%d tokens=%d runner=v2",
+                    num_reqs,
+                    num_toks,
+                )
         max_query_len = max(scheduler_output.num_scheduled_tokens.values())
         uniform_tok_count = get_uniform_token_count(num_reqs, num_toks, max_query_len)
 
@@ -1408,6 +1427,17 @@ class GPUModelRunner(LoRAModelRunnerMixin):
             return ModelRunnerOutput.with_kv_conn_output_only(kv_connector_output)
 
         # Last rank: sample tokens
+        if flow_trace_enabled():
+            is_internal_batch = all(
+                req_id.startswith(("_dummy_req_", "_warmup_", "_v2_mixed_warmup"))
+                for req_id in input_batch.req_ids[: input_batch.num_reqs]
+            )
+            if not is_internal_batch:
+                flow_trace(
+                    14,
+                    "Sampler selecting tokens requests=%d runner=v2",
+                    input_batch.num_reqs,
+                )
         sampler_output, num_sampled, num_rejected = self.sample(
             hidden_states, input_batch, grammar_output
         )

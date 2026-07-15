@@ -31,6 +31,7 @@ from vllm.model_executor.layers.fused_moe.routed_experts_capturer import (
 from vllm.multimodal import MULTIMODAL_REGISTRY, MultiModalRegistry
 from vllm.multimodal.encoder_budget import MultiModalBudget
 from vllm.multimodal.utils import get_mm_features_in_window
+from vllm.utils.flow_trace import flow_trace
 from vllm.v1.core.encoder_cache_manager import (
     EncoderCacheManager,
     EncoderDecoderCacheManager,
@@ -67,6 +68,9 @@ logger = init_logger(__name__)
 
 
 class Scheduler(SchedulerInterface):
+    # Problem: requests compete for a bounded token budget and KV-cache blocks.
+    # Core idea: schedule token progress rather than separate prefill/decode queues.
+    # Method: allocate tokens and cache blocks, with preemption when capacity is tight.
     def __init__(
         self,
         vllm_config: VllmConfig,
@@ -1163,6 +1167,15 @@ class Scheduler(SchedulerInterface):
 
         with record_function_or_nullcontext("schedule: update_after_schedule"):
             self._update_after_schedule(scheduler_output)
+        if total_num_scheduled_tokens > 0:
+            flow_trace(
+                11,
+                "Scheduler built batch requests=%d tokens=%d waiting=%d running=%d",
+                len(num_scheduled_tokens),
+                total_num_scheduled_tokens,
+                len(self.waiting) + len(self.skipped_waiting),
+                len(self.running),
+            )
         return scheduler_output
 
     def _build_kv_connector_meta(
@@ -1535,6 +1548,13 @@ class Scheduler(SchedulerInterface):
         scheduler_output: SchedulerOutput,
         model_runner_output: ModelRunnerOutput,
     ) -> dict[int, EngineCoreOutputs]:
+        if scheduler_output.total_num_scheduled_tokens > 0:
+            flow_trace(
+                15,
+                "Scheduler applying GPU output requests=%d tokens=%d",
+                len(scheduler_output.num_scheduled_tokens),
+                scheduler_output.total_num_scheduled_tokens,
+            )
         sampled_token_ids = model_runner_output.sampled_token_ids
         logprobs = model_runner_output.logprobs
         prompt_logprobs_dict = model_runner_output.prompt_logprobs_dict

@@ -65,6 +65,7 @@ from vllm.tool_parsers import ToolParserManager
 from vllm.tracing import instrument
 from vllm.usage.usage_lib import UsageContext
 from vllm.utils.argparse_utils import FlexibleArgumentParser
+from vllm.utils.flow_trace import flow_trace
 from vllm.utils.network_utils import is_valid_ipv6_address
 from vllm.utils.system_utils import decorate_logs, set_ulimit
 from vllm.v1.engine.exceptions import EngineDeadError, EngineGenerateError
@@ -159,8 +160,17 @@ async def build_async_engine_client_from_engine_args(
     Returns the Client or None if the creation failed.
     """
 
-    # Create the EngineConfig (determines if we can use V1).
+    # Problem: HTTP serving and GPU execution have independent lifecycles.
+    # Core idea: expose EngineCore through an asynchronous client boundary.
+    # Method: materialize one validated config, then own startup and shutdown here.
     vllm_config = engine_args.create_engine_config(usage_context=usage_context)
+    flow_trace(
+        3,
+        "Engine configuration created model=%s tp=%d pp=%d",
+        vllm_config.model_config.model,
+        vllm_config.parallel_config.tensor_parallel_size,
+        vllm_config.parallel_config.pipeline_parallel_size,
+    )
 
     from vllm.v1.engine.async_llm import AsyncLLM
 
@@ -675,6 +685,12 @@ async def build_and_serve(
     await init_app_state(engine_client, app.state, args, supported_tasks)
 
     logger.info("Starting vLLM server on %s", listen_address)
+    flow_trace(
+        6,
+        "OpenAI application ready address=%s tasks=%s",
+        listen_address,
+        supported_tasks,
+    )
 
     return await serve_http(
         app,
@@ -747,6 +763,13 @@ async def run_server(args, **uvicorn_kwargs) -> None:
     """Run a single-worker API server."""
 
     decorate_logs("APIServer", skip_if_decorated=True)
+    flow_trace(
+        2,
+        "API server startup model=%s host=%s port=%s",
+        args.model,
+        args.host or "0.0.0.0",
+        args.port,
+    )
 
     # Interrupt initialization if SIGTERM arrives before uvicorn installs its
     # own signal handlers. Once uvicorn is running it replaces this.

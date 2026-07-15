@@ -10,11 +10,15 @@ import sys
 from importlib.util import find_spec
 
 from vllm.logger import init_logger
+from vllm.utils.flow_trace import flow_trace
 
 logger = init_logger(__name__)
 
 
 def main():
+    # Problem: every public CLI command shares this lazy-loading entrypoint.
+    # Core idea: resolve the command before importing its heavyweight runtime.
+    # Method: register subcommands, parse once, then dispatch to the owner module.
     import vllm.entrypoints.cli.benchmark.main
     import vllm.entrypoints.cli.collect_env
     import vllm.entrypoints.cli.launch
@@ -88,6 +92,7 @@ def main():
                 cmd.subparser_init(subparsers).set_defaults(dispatch_function=cmd.cmd)
                 cmds[cmd.name] = cmd
         args = parser.parse_args()
+        flow_trace(1, "CLI parsed subcommand=%s", args.subparser or "help")
         if args.subparser in cmds:
             cmds[args.subparser].validate(args)
 

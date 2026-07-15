@@ -37,6 +37,7 @@ from vllm.transformers_utils.config import maybe_register_config_serialize_by_va
 from vllm.usage.usage_lib import UsageContext
 from vllm.utils.async_utils import cancel_task_threadsafe
 from vllm.utils.collection_utils import as_list
+from vllm.utils.flow_trace import flow_trace
 from vllm.v1.engine import EngineCoreRequest, PauseMode
 from vllm.v1.engine.core_client import EngineCoreClient
 from vllm.v1.engine.exceptions import EngineDeadError, EngineGenerateError
@@ -405,7 +406,15 @@ class AsyncLLM(EngineClient):
         index: int,
         queue: RequestOutputCollector,
     ):
-        # Add the request to OutputProcessor (this process).
+        # Problem: request submission and output consumption run concurrently.
+        # Core idea: register the local output queue before notifying EngineCore.
+        # Method: the request ID joins both sides without sharing mutable state.
+        flow_trace(
+            9,
+            "AsyncLLM enqueue request_id=%s prompt_tokens=%d",
+            request.request_id,
+            len(request.prompt_token_ids or ()),
+        )
         self.output_processor.add_request(request, prompt, parent_req, index, queue)
 
         # Add the EngineCoreRequest to EngineCore (separate process).
@@ -583,6 +592,13 @@ class AsyncLLM(EngineClient):
                 assert isinstance(out, RequestOutput)
                 finished = out.finished
                 if out is not STREAM_FINISHED:
+                    flow_trace(
+                        16,
+                        "AsyncLLM yield request_id=%s outputs=%d finished=%s",
+                        request_id,
+                        len(out.outputs),
+                        finished,
+                    )
                     yield out
 
         # If the request is disconnected by the client, generate()
